@@ -8,6 +8,7 @@ Twelve need an extra anyway -- `fix_export` and `mining.sheets` carry a
 module-level numpy/cv2 import by convention, and PyYAML backs the data.yaml
 guard. Those skip rather than fail collection for everyone.
 """
+import argparse
 import json
 import sys
 import types
@@ -535,3 +536,115 @@ def test_peak_rss_unit_differs_by_platform(monkeypatch):
     assert bench.peak_rss_mb() == 2                 # bytes -> 2 MB
     monkeypatch.setattr(bench.sys, "platform", "linux")
     assert bench.peak_rss_mb() == 2048              # kilobytes -> 2 GB
+
+
+# --- review window sizing -----------------------------------------------
+# `review` draws its own canvas and lets imshow size the window to it. On macOS
+# getWindowImageRect answers 0x0 until the first imshow, and imshow there
+# resizes the window to fit the image -- so a canvas taken from that first
+# reading collapses and never recovers. The fake below reproduces both
+# behaviours; what is asserted is that the canvas stays the width that was
+# asked for.
+
+class _FakeCv2:
+    WINDOW_NORMAL = 0
+    WND_PROP_VISIBLE = 1
+    INTER_LINEAR = 1
+    FONT_HERSHEY_SIMPLEX = 0
+    LINE_AA = 16
+    EVENT_MOUSEWHEEL = 10
+    EVENT_LBUTTONDOWN = 1
+    EVENT_MOUSEMOVE = 0
+    EVENT_LBUTTONUP = 4
+
+    def __init__(self, keys):
+        self.keys = list(keys)
+        self.shown = []             # (w, h) of every canvas handed to imshow
+        self.win = (0, 0)           # what the window manager currently reports
+
+    # window
+    def namedWindow(self, *a, **k): pass
+    def setMouseCallback(self, *a, **k): pass
+    def destroyWindow(self, *a, **k): pass
+    def destroyAllWindows(self, *a, **k): pass
+    def resizeWindow(self, _win, w, h):
+        # Measured on macOS: this does not move the reported rect at all. The
+        # rect only ever echoes the last imshow, and is 0x0 before the first.
+        pass
+
+    def getWindowImageRect(self, _win):
+        return (0, 126, self.win[0], self.win[1])
+
+    def getWindowProperty(self, *a, **k): return 1.0
+
+    def imshow(self, _win, img):
+        h, w = img.shape[:2]
+        self.shown.append((w, h))
+        self.win = (w, h)           # macOS: the window follows the image
+
+    def waitKey(self, _ms):
+        return self.keys.pop(0) if self.keys else ord("q")
+
+    # drawing -- the canvas is a real array, so shapes still have to line up
+    def imread(self, _p): return _np.full((720, 1280, 3), 40, dtype=_np.uint8)
+    def resize(self, img, size, **k):
+        return _np.full((size[1], size[0], img.shape[2]), 40, dtype=img.dtype)
+    def rectangle(self, *a, **k): pass
+    def putText(self, *a, **k): pass
+
+
+try:
+    import numpy as _np
+except ImportError:                     # no images extra
+    _np = None
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+def test_review_canvas_survives_a_window_that_reports_no_size(tmp_path, monkeypatch):
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    for n in ("a.jpg", "b.jpg", "c.jpg"):
+        (images / n).write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _FakeCv2(keys=[ord(" "), ord(" "), ord("q")])
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280"]))
+
+    assert fake.shown, "nothing was drawn"
+    assert all(w == 1280 for w, _ in fake.shown), \
+        f"canvas collapsed: {fake.shown[:4]}"
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+def test_review_canvas_follows_the_window_when_it_is_dragged(tmp_path, monkeypatch):
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    for n in ("a.jpg", "b.jpg"):
+        (images / n).write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _FakeCv2(keys=[ord(" "), ord("q")])
+
+    shown = fake.imshow
+    def imshow(win, img):               # the user widens the window after frame 1
+        shown(win, img)
+        if len(fake.shown) == 1:
+            fake.win = (1600, 900)
+    fake.imshow = imshow
+
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280"]))
+
+    assert fake.shown[0][0] == 1280
+    assert fake.shown[1][0] == 1600, f"drag ignored: {fake.shown}"

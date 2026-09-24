@@ -13,7 +13,7 @@ Boxes come from whatever labels sit beside the images -- for a mined set, what a
 detector proposed. Edits are written back when you leave the frame, and only if
 you changed something.
 
-    cvkit review --mode positive --dest data/to_annotate_vehicles --width 1600
+    cvkit review --mode positive --dest data/to_annotate_vehicles --width 1280
 
 mouse
     drag on empty space      draw a box in the current class
@@ -50,6 +50,7 @@ DEL = {8, 127}
 
 COLORS = ((80, 220, 100), (60, 140, 255), (200, 120, 255), (90, 220, 220))
 HANDLE = 7          # px, in image space, for corner/edge hit tests
+MIN_CANVAS = 240    # below this a reported window size is a glitch, not a drag
 
 
 def needs_fix_file(mining):
@@ -265,7 +266,8 @@ def add_args(ap):
     _common(ap)
     ap.add_argument("--classes", default="person,vehicle",
                     help="class names in id order; 1 selects the first")
-    ap.add_argument("--width", type=int, default=1600, help="window width")
+    ap.add_argument("--width", type=int, default=1280,
+                    help="window width in points; raise it on a large display")
     ap.add_argument("--all", action="store_true",
                     help="include frames that already have a verdict")
     return ap
@@ -353,8 +355,14 @@ def run(args):
                 ed.load(_labels_for(p), w, h)
                 view.reset()
                 loaded = p.name
+            # Adopt the window's size only when it reports a real one, so the
+            # canvas follows a drag on the window edge. Before the first imshow
+            # macOS answers 0x0, and there imshow resizes the window to fit the
+            # image -- so taking that 0 once, floored, pinned the canvas at the
+            # floor and every frame after it came up postage-stamp sized.
             rect = cv2.getWindowImageRect(win)
-            st["vw"], st["vh"] = max(rect[2], 64), max(rect[3], 64)
+            if rect[2] >= MIN_CANVAS and rect[3] >= MIN_CANVAS:
+                st["vw"], st["vh"] = rect[2], rect[3]
             st["fit"] = min(st["vw"] / w, st["vh"] / h)
             view.clamp(w, h, st["vw"], st["vh"], st["fit"])
             hud = dict(i=i + 1, total=len(ps), name=p.name, classes=classes,
