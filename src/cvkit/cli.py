@@ -34,6 +34,8 @@ COMMANDS = {
                "re-render collected frames large enough to judge", "images"),
     "record": ("cvkit.mining.sheets", "add_record_args", "run_record",
                "record verify-sheet verdicts so they are never re-reviewed", "images"),
+    "review": ("cvkit.mining.review_frames", "add_args", "run",
+               "review collected frames one at a time in a window", "images"),
     "review-video": ("cvkit.mining.review_video", "add_args", "run",
                      "step through a video with detections overlaid, banking frames",
                      "detect"),
