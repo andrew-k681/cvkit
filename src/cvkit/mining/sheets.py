@@ -40,22 +40,59 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 # ---------------------------------------------------------------- loading
 
 
-def score_passes(mining):
-    """Every scores*.csv in the mining directory is one detector pass."""
-    return sorted(Path(mining).glob("scores*.csv"))
+def score_passes(mining, only=None):
+    """Every scores*.csv in the mining directory is one detector pass.
+
+    `only` narrows that to named files, for a project holding more than one
+    mining campaign. Merging is the right default when several passes look for
+    the same thing -- a frame is empty only if they all agree -- but a project
+    that mined people last month and vehicles this week has passes that are not
+    about the same question, and unioning them produces a set that answers
+    neither.
+    """
+    passes = sorted(Path(mining).glob("scores*.csv"))
+    if not only:
+        return passes
+    by_name = {p.name: p for p in passes}
+    by_name.update({p.stem: p for p in passes})
+    chosen, missing = [], []
+    for n in only:
+        hit = by_name.get(n) or by_name.get(f"scores_{n}") or by_name.get(f"scores_{n}.csv")
+        (chosen.append(hit) if hit else missing.append(n))
+    if missing:
+        raise SystemExit(f"no such scores file: {', '.join(missing)}. "
+                         f"available: {', '.join(sorted(by_name for by_name in (q.name for q in passes)))}")
+    return chosen
 
 
-def merge_passes(mining):
-    """Union of all passes, taking the most cautious answer for each frame."""
-    passes = score_passes(mining)
+# The detection-count column. `n_person` is what the scripts cvkit grew out of
+# wrote, back when mining only ever looked for one class; files from that era
+# are still lying around in working projects and are otherwise perfectly valid.
+COUNT_FIELDS = ("n_det", "n_person")
+
+
+def count_field(row, csv_path):
+    """Which column holds the detection count, across schema versions."""
+    for f in COUNT_FIELDS:
+        if f in row:
+            return f
+    raise SystemExit(
+        f"{csv_path} has no detection-count column -- looked for "
+        f"{' or '.join(COUNT_FIELDS)}, found {', '.join(row)}. "
+        "Is it a scores csv?")
+
+
+def merge_passes(mining, only=None):
+    """Union of the passes, taking the most cautious answer for each frame."""
+    passes = score_passes(mining, only)
     if not passes:
         raise SystemExit(f"no scores*.csv in {mining} -- run `cvkit mine` first")
     merged = {}
     for csv_path in passes:
         with open(csv_path, newline="") as fh:
             for r in csv.DictReader(fh):
+                r["n_det"] = int(r.pop(count_field(r, csv_path)))
                 r["idx"] = int(r["idx"])
-                r["n_det"] = int(r["n_det"])
                 r["max_conf"] = float(r["max_conf"])
                 cur = merged.setdefault(r["frame"], dict(r, passes=0))
                 cur["passes"] += 1
@@ -248,7 +285,7 @@ def subsample(frames, n, sep=naming.DEFAULT_SEP):
 
 
 def collect(prefix, outdir, reject, dest, frames_dir, mining,
-            empty_labels, max_n=0, sep=naming.DEFAULT_SEP):
+            empty_labels, max_n=0, sep=naming.DEFAULT_SEP, labels_dir=None):
     man_path = Path(outdir) / f"{prefix}_manifest.csv"
     if not man_path.exists():
         raise SystemExit(f"no manifest at {man_path} -- run `cvkit sheets` first")
@@ -265,8 +302,9 @@ def collect(prefix, outdir, reject, dest, frames_dir, mining,
         keep = [m for m in keep if m["frame"] in chosen]
     dest = Path(dest)
     (dest / "images").mkdir(parents=True, exist_ok=True)
-    if empty_labels:
+    if empty_labels or labels_dir:
         (dest / "labels").mkdir(parents=True, exist_ok=True)
+    carried = 0
     for m in keep:
         # The manifest is a plain csv, so treat its fields as untrusted: take
         # the basename only, or a crafted row could write outside `dest`.
@@ -280,7 +318,21 @@ def collect(prefix, outdir, reject, dest, frames_dir, mining,
         shutil.copy2(src, dest / "images" / frame)
         if empty_labels:
             (dest / "labels" / (Path(frame).stem + ".txt")).write_text("")
-    print(f"rejected {len(bad)}, collected {len(keep)} -> {dest}")
+        elif labels_dir:
+            # A mined set arrives with boxes a detector proposed. Without them
+            # the review step shows a bare image, and the question changes from
+            # "did it find the vehicle" to "is there one" -- which is not the
+            # question, and not answerable from the image alone.
+            lp = Path(labels_dir) / (Path(frame).stem + ".txt")
+            if lp.exists():
+                shutil.copy2(lp, dest / "labels" / lp.name)
+                carried += 1
+    msg = f"rejected {len(bad)}, collected {len(keep)} -> {dest}"
+    if labels_dir:
+        msg += f" ({carried} with labels)"
+        if carried < len(keep):
+            msg += f"; {len(keep) - carried} had none in {labels_dir}"
+    print(msg)
 
 
 # ---------------------------------------------------------------- commands
@@ -298,6 +350,11 @@ def _common(ap):
     return ap
 
 
+def _scores_filter(args):
+    raw = getattr(args, "scores", "") or ""
+    return [x.strip() for x in raw.replace(",", " ").split() if x.strip()] or None
+
+
 def _dirs(args):
     ws = paths.workspace(args)
     prefix = "bg" if args.mode == "background" else "positive"
@@ -308,6 +365,9 @@ def _dirs(args):
 
 def add_sheets_args(ap):
     _common(ap)
+    ap.add_argument("--scores", default="", metavar="A,B",
+                    help="use only these scores files (default: every scores*.csv, "
+                         "merged). Name them with or without the scores_ prefix.")
     ap.add_argument("--min-conf", type=float, default=0.35,
                     help="positive mode only: minimum detector confidence")
     ap.add_argument("--limit", type=int, default=0, help="cap how many frames go on sheets")
@@ -323,7 +383,7 @@ def add_sheets_args(ap):
 def run_sheets(args):
     ws, prefix, sheets_dir, _ = _dirs(args)
     frames_dir = paths.resolve(args.frames, ws.frames)
-    rows = merge_passes(ws.mining)
+    rows = merge_passes(ws.mining, _scores_filter(args))
     sel = select(rows, frames_dir, args.mode, args.min_conf,
                  args.edge_trim, args.max_flat, args.frame_sep)
     if args.limit:
@@ -339,6 +399,9 @@ def add_collect_args(ap):
     ap.add_argument("--reject", default="", help='tiles to drop, e.g. "bg_002:5,17 bg_004:3"')
     ap.add_argument("--max", type=int, default=0,
                     help="cap the collected set, spread across videos and timelines")
+    ap.add_argument("--labels", default=None, metavar="DIR",
+                    help="carry pre-labels from this directory across with the "
+                         "images, so review shows what the detector proposed")
     return ap
 
 
@@ -346,7 +409,8 @@ def run_collect(args):
     ws, prefix, sheets_dir, dest = _dirs(args)
     collect(prefix, sheets_dir, args.reject, dest,
             paths.resolve(args.frames, ws.frames), ws.mining,
-            empty_labels=(args.mode == "background"), max_n=args.max, sep=args.frame_sep)
+            empty_labels=(args.mode == "background"), max_n=args.max,
+            sep=args.frame_sep, labels_dir=args.labels)
     return 0
 
 
