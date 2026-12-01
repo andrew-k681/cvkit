@@ -648,3 +648,45 @@ def test_review_canvas_follows_the_window_when_it_is_dragged(tmp_path, monkeypat
 
     assert fake.shown[0][0] == 1280
     assert fake.shown[1][0] == 1600, f"drag ignored: {fake.shown}"
+
+
+def test_prelabel_tiles_cover_the_frame_with_the_last_tile_flush():
+    from cvkit.mining.prelabel import tile_origins
+
+    w, h, size = 1920, 1080, 640
+    org = tile_origins(w, h, size, 0.2)
+    xs, ys = sorted({x for x, _ in org}), sorted({y for _, y in org})
+    assert xs[0] == 0 and xs[-1] == w - size and ys[0] == 0 and ys[-1] == h - size
+    assert all(b - a <= size for a, b in zip(xs, xs[1:]))      # no gap between tiles
+    assert tile_origins(500, 300, 640, 0.2) == [(0, 0)]          # frame smaller than a tile
+
+
+def test_prelabel_drops_boxes_cut_by_an_inner_tile_border_only():
+    from cvkit.mining.prelabel import cut_by_tile
+
+    w, h, size = 1920, 1080, 640
+    assert cut_by_tile((600, 100, 640, 130), 0, 0, size, w, h)          # right edge, inner
+    assert not cut_by_tile((0, 100, 30, 130), 0, 0, size, w, h)         # left edge = frame
+    assert not cut_by_tile((1900, 1050, 1920, 1080), 1280, 440, size, w, h)  # frame corner
+    assert cut_by_tile((1281, 500, 1300, 520), 1280, 440, size, w, h)   # left edge, inner
+    assert not cut_by_tile((300, 300, 330, 320), 0, 0, size, w, h)      # well inside
+
+
+def test_prelabel_merge_keeps_the_best_box_per_class():
+    from cvkit.mining.prelabel import merge
+
+    car = (100, 100, 140, 120, 0.9, 0)
+    dup = (101, 100, 141, 121, 0.6, 0)        # same car from an overlapping tile
+    truck = (100, 100, 140, 121, 0.5, 1)      # same pickup read as a truck
+    far = (500, 500, 510, 505, 0.2, 0)
+    assert merge([dup, far, car, truck], 0.5) == [car, truck, far]
+    one = [d[:5] + (0,) for d in (dup, far, car, truck)]                 # --one-class
+    assert merge(one, 0.5) == [car, far]
+
+
+def test_prelabel_writes_normalised_yolo_rows():
+    from cvkit.mining.prelabel import yolo_lines
+
+    assert yolo_lines([(960, 540, 1000, 560, 0.7, 0)], 1920, 1080) == \
+        "0 0.510417 0.509259 0.020833 0.018519\n"
+    assert yolo_lines([], 1920, 1080) == ""

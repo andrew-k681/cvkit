@@ -26,6 +26,9 @@ COMMANDS = {
     # a detector proposes, you dispose
     "mine": ("cvkit.mining.score", "add_args", "run",
              "score frames with a detector to shortlist candidates", "detect"),
+    "prelabel": ("cvkit.mining.prelabel", "add_args", "run",
+                 "write a detector's boxes as YOLO labels for review, optionally tiled",
+                 "detect"),
     "sheets": ("cvkit.mining.sheets", "add_sheets_args", "run_sheets",
                "build contact sheets from mining scores", "images"),
     "collect": ("cvkit.mining.sheets", "add_collect_args", "run_collect",

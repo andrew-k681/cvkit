@@ -116,6 +116,21 @@ counting as empty only if every pass agrees:
 cvkit mine --model yolo11x.pt --rescore scores.csv --out scores_pass2.csv
 ```
 
+### 2b. Or keep its boxes as pre-labels
+
+```bash
+cvkit prelabel --model yolo26x.pt --classes car,truck,bus,motorcycle \
+    --one-class vehicle --tile 640
+cvkit review --mode positive --classes vehicle
+```
+
+For when the detector's boxes are where a label starts, not just a reason to
+look at a frame. `--tile` adds a pass over overlapping native-resolution tiles:
+on 1080p aerial footage it found 99 vehicles across nine frames where the whole
+frame at 640 found 42, and never fewer. `proposed/` keeps the untouched output
+next to the `labels/` that `review` edits, so the difference is what the human
+corrected. A rerun skips any frame that already has a label file.
+
 ### 3. Review by eye
 
 ```bash

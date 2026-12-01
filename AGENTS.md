@@ -28,7 +28,8 @@ src/cvkit/
   imageops.py     flatness() and descriptor() — shared by mining and fix_export
   train.py
   video/          download.py, frames.py
-  mining/         score.py (mine), sheets.py (sheets/collect/verify/record), review_video.py
+  mining/         score.py (mine), prelabel.py, sheets.py (sheets/collect/verify/record),
+                  review_frames.py (review), review_video.py
   dataset/        fix_export.py
   roboflow/       search.py (pagination workaround), upload_images, mark_null, tag, upload_weights
 tests/            pure-logic tests, no torch/network/GUI
