@@ -8,6 +8,7 @@ Twelve need an extra anyway -- `fix_export` and `mining.sheets` carry a
 module-level numpy/cv2 import by convention, and PyYAML backs the data.yaml
 guard. Those skip rather than fail collection for everyone.
 """
+import argparse
 import json
 import sys
 import types
@@ -535,3 +536,271 @@ def test_peak_rss_unit_differs_by_platform(monkeypatch):
     assert bench.peak_rss_mb() == 2                 # bytes -> 2 MB
     monkeypatch.setattr(bench.sys, "platform", "linux")
     assert bench.peak_rss_mb() == 2048              # kilobytes -> 2 GB
+
+
+# --- review window sizing -----------------------------------------------
+# `review` draws its own canvas and lets imshow size the window to it. On macOS
+# getWindowImageRect answers 0x0 until the first imshow, and imshow there
+# resizes the window to fit the image -- so a canvas taken from that first
+# reading collapses and never recovers. The fake below reproduces both
+# behaviours; what is asserted is that the canvas stays the width that was
+# asked for.
+
+class _FakeCv2:
+    WINDOW_NORMAL = 0
+    WND_PROP_VISIBLE = 1
+    INTER_LINEAR = 1
+    FONT_HERSHEY_SIMPLEX = 0
+    LINE_AA = 16
+    EVENT_MOUSEWHEEL = 10
+    EVENT_LBUTTONDOWN = 1
+    EVENT_MOUSEMOVE = 0
+    EVENT_LBUTTONUP = 4
+
+    def __init__(self, keys):
+        self.keys = list(keys)
+        self.shown = []             # (w, h) of every canvas handed to imshow
+        self.win = (0, 0)           # what the window manager currently reports
+
+    # window
+    def namedWindow(self, *a, **k): pass
+    def setMouseCallback(self, *a, **k): pass
+    def destroyWindow(self, *a, **k): pass
+    def destroyAllWindows(self, *a, **k): pass
+    def resizeWindow(self, _win, w, h):
+        # Measured on macOS: this does not move the reported rect at all. The
+        # rect only ever echoes the last imshow, and is 0x0 before the first.
+        pass
+
+    def getWindowImageRect(self, _win):
+        return (0, 126, self.win[0], self.win[1])
+
+    def getWindowProperty(self, *a, **k): return 1.0
+
+    def imshow(self, _win, img):
+        h, w = img.shape[:2]
+        self.shown.append((w, h))
+        self.win = (w, h)           # macOS: the window follows the image
+
+    def waitKey(self, _ms):
+        return self.keys.pop(0) if self.keys else ord("q")
+
+    # drawing -- the canvas is a real array, so shapes still have to line up
+    def imread(self, _p): return _np.full((720, 1280, 3), 40, dtype=_np.uint8)
+    def resize(self, img, size, **k):
+        return _np.full((size[1], size[0], img.shape[2]), 40, dtype=img.dtype)
+    INTER_LINEAR = BORDER_CONSTANT = 0
+    def warpAffine(self, img, _m, size, **k):
+        return _np.full((size[1], size[0], img.shape[2]), 40, dtype=img.dtype)
+    def rectangle(self, *a, **k): pass
+    def putText(self, *a, **k): pass
+
+
+try:
+    import numpy as _np
+except ImportError:                     # no images extra
+    _np = None
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+def test_review_canvas_survives_a_window_that_reports_no_size(tmp_path, monkeypatch):
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    for n in ("a.jpg", "b.jpg", "c.jpg"):
+        (images / n).write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _FakeCv2(keys=[ord(" "), ord(" "), ord("q")])
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280"]))
+
+    assert fake.shown, "nothing was drawn"
+    assert all(w == 1280 for w, _ in fake.shown), \
+        f"canvas collapsed: {fake.shown[:4]}"
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+def test_review_canvas_follows_the_window_when_it_is_dragged(tmp_path, monkeypatch):
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    for n in ("a.jpg", "b.jpg"):
+        (images / n).write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _FakeCv2(keys=[ord(" "), ord("q")])
+
+    shown = fake.imshow
+    def imshow(win, img):               # the user widens the window after frame 1
+        shown(win, img)
+        if len(fake.shown) == 1:
+            fake.win = (1600, 900)
+    fake.imshow = imshow
+
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280"]))
+
+    assert fake.shown[0][0] == 1280
+    assert fake.shown[1][0] == 1600, f"drag ignored: {fake.shown}"
+
+
+def test_prelabel_tiles_cover_the_frame_with_the_last_tile_flush():
+    from cvkit.mining.prelabel import tile_origins
+
+    w, h, size = 1920, 1080, 640
+    org = tile_origins(w, h, size, 0.2)
+    xs, ys = sorted({x for x, _ in org}), sorted({y for _, y in org})
+    assert xs[0] == 0 and xs[-1] == w - size and ys[0] == 0 and ys[-1] == h - size
+    assert all(b - a <= size for a, b in zip(xs, xs[1:]))      # no gap between tiles
+    assert tile_origins(500, 300, 640, 0.2) == [(0, 0)]          # frame smaller than a tile
+
+
+def test_prelabel_drops_boxes_cut_by_an_inner_tile_border_only():
+    from cvkit.mining.prelabel import cut_by_tile
+
+    w, h, size = 1920, 1080, 640
+    assert cut_by_tile((600, 100, 640, 130), 0, 0, size, w, h)          # right edge, inner
+    assert not cut_by_tile((0, 100, 30, 130), 0, 0, size, w, h)         # left edge = frame
+    assert not cut_by_tile((1900, 1050, 1920, 1080), 1280, 440, size, w, h)  # frame corner
+    assert cut_by_tile((1281, 500, 1300, 520), 1280, 440, size, w, h)   # left edge, inner
+    assert not cut_by_tile((300, 300, 330, 320), 0, 0, size, w, h)      # well inside
+
+
+def test_prelabel_merge_keeps_the_best_box_per_class():
+    from cvkit.mining.prelabel import merge
+
+    car = (100, 100, 140, 120, 0.9, 0)
+    dup = (101, 100, 141, 121, 0.6, 0)        # same car from an overlapping tile
+    truck = (100, 100, 140, 121, 0.5, 1)      # same pickup read as a truck
+    far = (500, 500, 510, 505, 0.2, 0)
+    assert merge([dup, far, car, truck], 0.5) == [car, truck, far]
+    one = [d[:5] + (0,) for d in (dup, far, car, truck)]                 # --one-class
+    assert merge(one, 0.5) == [car, far]
+
+
+def test_prelabel_writes_normalised_yolo_rows():
+    from cvkit.mining.prelabel import yolo_lines
+
+    assert yolo_lines([(960, 540, 1000, 560, 0.7, 0)], 1920, 1080) == \
+        "0 0.510417 0.509259 0.020833 0.018519\n"
+    assert yolo_lines([], 1920, 1080) == ""
+
+
+try:
+    import cv2 as _cv2
+except ImportError:                     # no images extra
+    _cv2 = None
+
+
+@pytest.mark.skipif(_cv2 is None or _np is None, reason="needs opencv and numpy")
+@pytest.mark.parametrize("w,h", [(720, 1280), (1920, 1080), (848, 476)])
+@pytest.mark.parametrize("zoom", [1.0, 3.0])
+def test_review_draws_the_image_where_the_mouse_maps(w, h, zoom):
+    """A box is stored at to_img(cursor); the pixel shown under the cursor must be that one.
+
+    The canvas used to stretch the frame to fill the window, so on a portrait
+    clip in a landscape window a box drawn over the target showed up off to the
+    side and was saved there too.
+    """
+    from cvkit.mining.review_frames import View, _render, Edit
+
+    vw, vh = 1280, 720
+    img = _np.zeros((h, w, 3), dtype=_np.uint8)
+    tx, ty = w * 0.6, h * 0.3                     # a bright target, image space
+    img[int(ty) - 3:int(ty) + 4, int(tx) - 3:int(tx) + 4] = 255
+
+    view, fit = View(), min(vw / w, vh / h)
+    if zoom > 1:
+        view.zoom_at(vw / 2, vh / 2, zoom, fit)
+        view.ox, view.oy = tx - vw / (2 * fit * view.z), ty - vh / (2 * fit * view.z)
+    view.clamp(w, h, vw, vh, fit)
+
+    hud = dict(vw=vw, vh=vh, fit=fit, i=1, total=1, name="x", classes=["t"],
+               kept=0, dropped=0, tofix=0)
+    out = _render(_cv2, _np, img, Edit(), view, False, hud)
+    ys, xs = _np.nonzero(out[70:, :, 0] > 128)    # skip the HUD bar
+    shown = (xs.mean(), ys.mean() + 70)
+
+    ix, iy = view.to_img(*shown, fit)             # what a click there would store
+    tol = 2 / (fit * view.z) + 1
+    assert abs(ix - tx) <= tol and abs(iy - ty) <= tol, \
+        f"target shown at {shown} maps to {(ix, iy)}, is at {(tx, ty)}"
+
+
+def test_review_view_maps_screen_to_image_and_back():
+    from cvkit.mining.review_frames import View
+
+    view = View()
+    view.zoom_at(300, 200, 2.5, 0.4)
+    view.clamp(720, 1280, 1280, 720, 0.4)
+    for x, y in [(0, 0), (123.5, 456.25), (1279, 719)]:
+        sx, sy = view.to_screen(*view.to_img(x, y, 0.4), 0.4)
+        assert abs(sx - x) < 1e-9 and abs(sy - y) < 1e-9
+
+
+class _DrawingCv2(_FakeCv2):
+    """Plays keys and mouse gestures; a callable in `keys` is run instead of a key press."""
+
+    def setMouseCallback(self, _win, cb, *a):
+        self.mouse = cb
+
+    def waitKey(self, _ms):
+        k = self.keys.pop(0) if self.keys else ord("q")
+        if callable(k):
+            k(self)
+            return 255                  # what waitKey(30) & 0xFF gives with no key
+        return k
+
+
+def _drag(fake):
+    fake.mouse(fake.EVENT_LBUTTONDOWN, 100, 100, 0, None)
+    fake.mouse(fake.EVENT_MOUSEMOVE, 300, 250, 0, None)
+    fake.mouse(fake.EVENT_LBUTTONUP, 300, 250, 0, None)
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+@pytest.mark.parametrize("keys", [[_drag], [ord("2"), _drag]])
+def test_review_one_class_list_draws_class_zero(tmp_path, monkeypatch, keys):
+    """--classes vehicle drew class 1 (the default for person,vehicle), and the
+    "2" key picked it too: every drawn box got an id the dataset does not have."""
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    (images / "a.jpg").write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _DrawingCv2(keys=keys + [ord(" "), ord("q")])
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280",
+                                     "--classes", "vehicle"]))
+
+    rows = (tmp_path / "data" / "to_annotate" / "labels" / "a.txt").read_text().split()
+    assert rows and rows[0] == "0", rows
+
+
+@pytest.mark.skipif(_cv2 is None or _np is None, reason="needs opencv and numpy")
+def test_review_marks_are_drawn_but_not_saved_as_labels():
+    from cvkit.mining.review_frames import View, _render, Edit
+
+    img = _np.zeros((720, 1280, 3), dtype=_np.uint8)
+    hud = dict(vw=1280, vh=720, fit=1.0, i=1, total=1, name="x", classes=["t"],
+               kept=0, dropped=0, tofix=0, marks=[(400, 300, 500, 360, "gap")])
+    ed = Edit()
+    out = _render(_cv2, _np, img, ed, View(), True, hud)
+    orange = (out[:, :, 0] == 0) & (out[:, :, 1] == 165) & (out[:, :, 2] == 255)
+    ys, xs = _np.nonzero(orange)
+    assert xs.size and 380 <= xs.min() and xs.max() <= 520, "mark not drawn around its box"
+    assert ed.boxes == [] and not ed.dirty

@@ -26,6 +26,9 @@ COMMANDS = {
     # a detector proposes, you dispose
     "mine": ("cvkit.mining.score", "add_args", "run",
              "score frames with a detector to shortlist candidates", "detect"),
+    "prelabel": ("cvkit.mining.prelabel", "add_args", "run",
+                 "write a detector's boxes as YOLO labels for review, optionally tiled",
+                 "detect"),
     "sheets": ("cvkit.mining.sheets", "add_sheets_args", "run_sheets",
                "build contact sheets from mining scores", "images"),
     "collect": ("cvkit.mining.sheets", "add_collect_args", "run_collect",
@@ -34,6 +37,8 @@ COMMANDS = {
                "re-render collected frames large enough to judge", "images"),
     "record": ("cvkit.mining.sheets", "add_record_args", "run_record",
                "record verify-sheet verdicts so they are never re-reviewed", "images"),
+    "review": ("cvkit.mining.review_frames", "add_args", "run",
+               "review collected frames one at a time in a window", "images"),
     "review-video": ("cvkit.mining.review_video", "add_args", "run",
                      "step through a video with detections overlaid, banking frames",
                      "detect"),

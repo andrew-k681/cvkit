@@ -28,7 +28,8 @@ src/cvkit/
   imageops.py     flatness() and descriptor() — shared by mining and fix_export
   train.py
   video/          download.py, frames.py
-  mining/         score.py (mine), sheets.py (sheets/collect/verify/record), review_video.py
+  mining/         score.py (mine), prelabel.py, sheets.py (sheets/collect/verify/record),
+                  review_frames.py (review), review_video.py
   dataset/        fix_export.py
   roboflow/       search.py (pagination workaround), upload_images, mark_null, tag, upload_weights
 tests/            pure-logic tests, no torch/network/GUI
@@ -215,7 +216,7 @@ Not covered by tests, and needing manual verification when touched:
 - `mine` and `train` — need a real model. Point `--model` at a local checkpoint.
 
 CI (`.github/workflows/ci.yml`) runs on 3.10 and 3.13 in two phases, and the
-order matters: it installs `[dev]` and runs the `--help` smoke test of all 14
+order matters: it installs `[dev]` and runs the `--help` smoke test of all 17
 commands *first*, so that check sees a genuine base install, then adds
 `[images]` and runs pytest, so nothing skips in CI. Still no torch and no
 Roboflow SDK.

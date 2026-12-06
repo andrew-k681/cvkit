@@ -34,8 +34,8 @@ jobs:
         # -- but nothing else -- is what checks the fifth COMMANDS field.
         run: |
           cvkit --version
-          for c in download frames mine sheets collect verify record \
-                   review-video bench fix-export train upload-images mark-null \
+          for c in download frames mine prelabel sheets collect verify record \
+                   review review-video bench fix-export train upload-images mark-null \
                    tag upload-weights; do
             out=$(cvkit "$c" --help 2>&1) && continue
             case "$out" in
