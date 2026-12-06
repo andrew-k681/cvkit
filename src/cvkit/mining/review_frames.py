@@ -88,10 +88,18 @@ class View:
     def to_img(self, x, y, fit):
         return (self.ox + x / (fit * self.z), self.oy + y / (fit * self.z))
 
+    def to_screen(self, x, y, fit):
+        """Inverse of to_img. Rendering must use this, or boxes drift off the cursor."""
+        return ((x - self.ox) * fit * self.z, (y - self.oy) * fit * self.z)
+
     def clamp(self, w, h, vw, vh, fit):
+        # An axis that fits inside the window is centred, which needs a negative
+        # offset; an axis larger than the window is kept inside the image.
         span_x, span_y = vw / (fit * self.z), vh / (fit * self.z)
-        self.ox = max(0.0, min(self.ox, max(0.0, w - span_x)))
-        self.oy = max(0.0, min(self.oy, max(0.0, h - span_y)))
+        self.ox = ((w - span_x) / 2 if w <= span_x
+                   else max(0.0, min(self.ox, w - span_x)))
+        self.oy = ((h - span_y) / 2 if h <= span_y
+                   else max(0.0, min(self.oy, h - span_y)))
 
     def zoom_at(self, x, y, factor, fit):
         ix, iy = self.to_img(x, y, fit)
@@ -187,23 +195,22 @@ class Edit:
 
 
 def _render(cv2, np, img, ed, view, show, hud):
-    """Crop to the visible region, scale to the window, draw on top."""
-    h, w = img.shape[:2]
+    """Scale the visible region into the window, draw on top.
+
+    One uniform scale for both axes, the same one View.to_img inverts. Stretching
+    the crop to fill the window instead gives x and y different scales whenever
+    the frame and window shapes differ (a portrait clip in a landscape window),
+    and every box then lands somewhere other than where it was drawn.
+    """
     vw, vh = hud["vw"], hud["vh"]
-    fit = hud["fit"]
-    span_x, span_y = vw / (fit * view.z), vh / (fit * view.z)
-    x0, y0 = int(view.ox), int(view.oy)
-    x1, y1 = int(min(w, view.ox + span_x)), int(min(h, view.oy + span_y))
-    crop = img[max(0, y0):max(1, y1), max(0, x0):max(1, x1)]
-    if crop.size == 0:
-        crop = img
-        x0 = y0 = 0
-    out = cv2.resize(crop, (vw, vh), interpolation=cv2.INTER_LINEAR)
-    sx = vw / max(crop.shape[1], 1)
-    sy = vh / max(crop.shape[0], 1)
+    s = hud["fit"] * view.z
+    m = np.float32([[s, 0, -view.ox * s], [0, s, -view.oy * s]])
+    out = cv2.warpAffine(img, m, (vw, vh), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
 
     def px(x, y):
-        return int((x - x0) * sx), int((y - y0) * sy)
+        sx, sy = view.to_screen(x, y, hud["fit"])
+        return int(round(sx)), int(round(sy))
 
     if show:
         for j, (cls, bx1, by1, bx2, by2) in enumerate(ed.boxes):

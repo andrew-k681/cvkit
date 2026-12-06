@@ -589,6 +589,9 @@ class _FakeCv2:
     def imread(self, _p): return _np.full((720, 1280, 3), 40, dtype=_np.uint8)
     def resize(self, img, size, **k):
         return _np.full((size[1], size[0], img.shape[2]), 40, dtype=img.dtype)
+    INTER_LINEAR = BORDER_CONSTANT = 0
+    def warpAffine(self, img, _m, size, **k):
+        return _np.full((size[1], size[0], img.shape[2]), 40, dtype=img.dtype)
     def rectangle(self, *a, **k): pass
     def putText(self, *a, **k): pass
 
@@ -690,3 +693,55 @@ def test_prelabel_writes_normalised_yolo_rows():
     assert yolo_lines([(960, 540, 1000, 560, 0.7, 0)], 1920, 1080) == \
         "0 0.510417 0.509259 0.020833 0.018519\n"
     assert yolo_lines([], 1920, 1080) == ""
+
+
+try:
+    import cv2 as _cv2
+except ImportError:                     # no images extra
+    _cv2 = None
+
+
+@pytest.mark.skipif(_cv2 is None or _np is None, reason="needs opencv and numpy")
+@pytest.mark.parametrize("w,h", [(720, 1280), (1920, 1080), (848, 476)])
+@pytest.mark.parametrize("zoom", [1.0, 3.0])
+def test_review_draws_the_image_where_the_mouse_maps(w, h, zoom):
+    """A box is stored at to_img(cursor); the pixel shown under the cursor must be that one.
+
+    The canvas used to stretch the frame to fill the window, so on a portrait
+    clip in a landscape window a box drawn over the target showed up off to the
+    side and was saved there too.
+    """
+    from cvkit.mining.review_frames import View, _render, Edit
+
+    vw, vh = 1280, 720
+    img = _np.zeros((h, w, 3), dtype=_np.uint8)
+    tx, ty = w * 0.6, h * 0.3                     # a bright target, image space
+    img[int(ty) - 3:int(ty) + 4, int(tx) - 3:int(tx) + 4] = 255
+
+    view, fit = View(), min(vw / w, vh / h)
+    if zoom > 1:
+        view.zoom_at(vw / 2, vh / 2, zoom, fit)
+        view.ox, view.oy = tx - vw / (2 * fit * view.z), ty - vh / (2 * fit * view.z)
+    view.clamp(w, h, vw, vh, fit)
+
+    hud = dict(vw=vw, vh=vh, fit=fit, i=1, total=1, name="x", classes=["t"],
+               kept=0, dropped=0, tofix=0)
+    out = _render(_cv2, _np, img, Edit(), view, False, hud)
+    ys, xs = _np.nonzero(out[70:, :, 0] > 128)    # skip the HUD bar
+    shown = (xs.mean(), ys.mean() + 70)
+
+    ix, iy = view.to_img(*shown, fit)             # what a click there would store
+    tol = 2 / (fit * view.z) + 1
+    assert abs(ix - tx) <= tol and abs(iy - ty) <= tol, \
+        f"target shown at {shown} maps to {(ix, iy)}, is at {(tx, ty)}"
+
+
+def test_review_view_maps_screen_to_image_and_back():
+    from cvkit.mining.review_frames import View
+
+    view = View()
+    view.zoom_at(300, 200, 2.5, 0.4)
+    view.clamp(720, 1280, 1280, 720, 0.4)
+    for x, y in [(0, 0), (123.5, 456.25), (1279, 719)]:
+        sx, sy = view.to_screen(*view.to_img(x, y, 0.4), 0.4)
+        assert abs(sx - x) < 1e-9 and abs(sy - y) < 1e-9
