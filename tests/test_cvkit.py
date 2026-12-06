@@ -745,3 +745,62 @@ def test_review_view_maps_screen_to_image_and_back():
     for x, y in [(0, 0), (123.5, 456.25), (1279, 719)]:
         sx, sy = view.to_screen(*view.to_img(x, y, 0.4), 0.4)
         assert abs(sx - x) < 1e-9 and abs(sy - y) < 1e-9
+
+
+class _DrawingCv2(_FakeCv2):
+    """Plays keys and mouse gestures; a callable in `keys` is run instead of a key press."""
+
+    def setMouseCallback(self, _win, cb, *a):
+        self.mouse = cb
+
+    def waitKey(self, _ms):
+        k = self.keys.pop(0) if self.keys else ord("q")
+        if callable(k):
+            k(self)
+            return 255                  # what waitKey(30) & 0xFF gives with no key
+        return k
+
+
+def _drag(fake):
+    fake.mouse(fake.EVENT_LBUTTONDOWN, 100, 100, 0, None)
+    fake.mouse(fake.EVENT_MOUSEMOVE, 300, 250, 0, None)
+    fake.mouse(fake.EVENT_LBUTTONUP, 300, 250, 0, None)
+
+
+@pytest.mark.skipif(_np is None, reason="needs numpy")
+@pytest.mark.parametrize("keys", [[_drag], [ord("2"), _drag]])
+def test_review_one_class_list_draws_class_zero(tmp_path, monkeypatch, keys):
+    """--classes vehicle drew class 1 (the default for person,vehicle), and the
+    "2" key picked it too: every drawn box got an id the dataset does not have."""
+    from cvkit.mining import review_frames
+
+    images = tmp_path / "data" / "to_annotate" / "images"
+    images.mkdir(parents=True)
+    (images / "a.jpg").write_bytes(b"")
+    (tmp_path / "data" / "mining").mkdir(parents=True)
+
+    fake = _DrawingCv2(keys=keys + [ord(" "), ord("q")])
+    monkeypatch.setitem(sys.modules, "cv2", fake)
+    monkeypatch.chdir(tmp_path)
+
+    ap = review_frames.add_args(argparse.ArgumentParser())
+    review_frames.run(ap.parse_args(["--mode", "positive", "--width", "1280",
+                                     "--classes", "vehicle"]))
+
+    rows = (tmp_path / "data" / "to_annotate" / "labels" / "a.txt").read_text().split()
+    assert rows and rows[0] == "0", rows
+
+
+@pytest.mark.skipif(_cv2 is None or _np is None, reason="needs opencv and numpy")
+def test_review_marks_are_drawn_but_not_saved_as_labels():
+    from cvkit.mining.review_frames import View, _render, Edit
+
+    img = _np.zeros((720, 1280, 3), dtype=_np.uint8)
+    hud = dict(vw=1280, vh=720, fit=1.0, i=1, total=1, name="x", classes=["t"],
+               kept=0, dropped=0, tofix=0, marks=[(400, 300, 500, 360, "gap")])
+    ed = Edit()
+    out = _render(_cv2, _np, img, ed, View(), True, hud)
+    orange = (out[:, :, 0] == 0) & (out[:, :, 1] == 165) & (out[:, :, 2] == 255)
+    ys, xs = _np.nonzero(orange)
+    assert xs.size and 380 <= xs.min() and xs.max() <= 520, "mark not drawn around its box"
+    assert ed.boxes == [] and not ed.dirty

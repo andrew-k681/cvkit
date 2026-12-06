@@ -229,6 +229,17 @@ def _render(cv2, np, img, ed, view, show, hud):
                         q = px(hx, hy)
                         cv2.rectangle(out, (q[0] - 4, q[1] - 4),
                                       (q[0] + 4, q[1] + 4), c, -1)
+    for mx1, my1, mx2, my2, kind in hud.get("marks", ()):   # read-only hints, not labels
+        c = (0, 165, 255) if kind == "gap" else (255, 0, 255)
+        p1, p2 = px(mx1 - 6, my1 - 6), px(mx2 + 6, my2 + 6)
+        for k in range(p1[0], p2[0], 12):                     # dashed outline
+            cv2.line(out, (k, p1[1]), (min(k + 6, p2[0]), p1[1]), c, 2)
+            cv2.line(out, (k, p2[1]), (min(k + 6, p2[0]), p2[1]), c, 2)
+        for k in range(p1[1], p2[1], 12):
+            cv2.line(out, (p1[0], k), (p1[0], min(k + 6, p2[1])), c, 2)
+            cv2.line(out, (p2[0], k), (p2[0], min(k + 6, p2[1])), c, 2)
+        cv2.putText(out, kind + "?", (p1[0], p2[1] + 16),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, c, 2, cv2.LINE_AA)
     if ed.mode == "draw" and ed.anchor and ed.live:
         cv2.rectangle(out, px(*ed.anchor), px(*ed.live),
                       COLORS[ed.cls % len(COLORS)], 2)
@@ -277,6 +288,9 @@ def add_args(ap):
                     help="window width in points; raise it on a large display")
     ap.add_argument("--all", action="store_true",
                     help="include frames that already have a verdict")
+    ap.add_argument("--marks",
+                    help="JSON hints drawn as dashed boxes (not labels): a list of "
+                         "{frame, kind, box: [cx, cy, w, h] px}, e.g. a temporal check's flags")
     return ap
 
 
@@ -300,7 +314,18 @@ def run(args):
         print(f"skipping {len(seen)} frame(s) with a recorded verdict")
     print(f"{len(ps)} to review from {dest}")
 
+    marks = {}
+    if getattr(args, "marks", None):
+        import json
+        for m in json.loads(Path(args.marks).read_text()):
+            cx, cy, bw, bh = m["box"]
+            marks.setdefault(m["frame"] + ".jpg", []).append(
+                (cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, m.get("kind", "check")))
+        print(f"{sum(map(len, marks.values()))} hint(s) on {len(marks)} frame(s) from {args.marks}")
+
     ed, view = Edit(), View()
+    ed.cls = min(ed.cls, len(classes) - 1)   # default 1 is "vehicle" in person,vehicle; a
+    #                                          one-class list must draw class 0, not an id it lacks
     counts = {"keep": 0, "drop": 0, "fix": 0}
     edited = 0
     win = "cvkit review"
@@ -374,6 +399,7 @@ def run(args):
             view.clamp(w, h, st["vw"], st["vh"], st["fit"])
             hud = dict(i=i + 1, total=len(ps), name=p.name, classes=classes,
                        kept=counts["keep"], dropped=counts["drop"], tofix=counts["fix"],
+                       marks=marks.get(p.name, ()),
                        **{k: st[k] for k in ("vw", "vh", "fit")})
             cv2.imshow(win, _render(cv2, np, img, ed, view, st["show"], hud))
 
@@ -412,7 +438,7 @@ def run(args):
                 i -= 1
                 loaded = None
                 _clear_verdict(ws, ps[i].name)
-            elif ord("1") <= k <= ord("9"):
+            elif ord("1") <= k <= ord("9") and k - ord("1") < len(classes):
                 nc = k - ord("1")
                 if 0 <= ed.sel < len(ed.boxes):
                     ed.snapshot()
