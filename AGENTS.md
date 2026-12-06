@@ -214,7 +214,7 @@ Not covered by tests, and needing manual verification when touched:
 - Anything hitting the Roboflow API. Every such command has `--dry-run`; use it.
 - `mine` and `train` — need a real model. Point `--model` at a local checkpoint.
 
-CI (`.github/workflows/ci.yml`) runs on 3.9 and 3.13 in two phases, and the
+CI (`.github/workflows/ci.yml`) runs on 3.10 and 3.13 in two phases, and the
 order matters: it installs `[dev]` and runs the `--help` smoke test of all 14
 commands *first*, so that check sees a genuine base install, then adds
 `[images]` and runs pytest, so nothing skips in CI. Still no torch and no

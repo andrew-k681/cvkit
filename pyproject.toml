@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Command-line toolkit for building object-detection datasets from video: frame sourcing, candidate mining, human review, and Roboflow dataset operations."
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "andrew-k681" }]
 keywords = ["computer-vision", "dataset", "annotation", "yolo", "roboflow", "active-learning"]
 classifiers = [
